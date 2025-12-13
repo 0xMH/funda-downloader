@@ -2,12 +2,16 @@
 
 from curl_cffi import requests
 
+from funda.api import LISTING_API_URL, parse_api_response
 from funda.models import ListingInfo
-from funda.parser import URLParser, parse_listing
+from funda.parser import NuxtDataParser, URLParser
 
 
 class FundaClient:
-    """HTTP client for fetching and parsing Funda listing pages."""
+    """HTTP client for fetching and parsing Funda listing pages.
+
+    Uses HTML+API approach: fetches HTML to get globalId, then calls mobile API.
+    """
 
     CAPTCHA_INDICATORS = ("Je bent bijna", "recaptcha")
     DEFAULT_TIMEOUT = 30
@@ -65,7 +69,31 @@ class FundaClient:
         self._check_for_captcha(response.text)
         return response.text
 
+    def _extract_global_id(self, page_source: str) -> int | None:
+        """Extract globalId from HTML page source."""
+        parser = NuxtDataParser(page_source)
+        return parser.extract_global_id()
+
+    def _fetch_api_data(self, global_id: int) -> dict:
+        """Fetch listing data from the mobile API."""
+        api_url = LISTING_API_URL.format(global_id=global_id)
+        try:
+            response = self.session.get(api_url, timeout=self.timeout)
+        except requests.RequestException as e:
+            raise RuntimeError(f"Failed to fetch API data: {e}") from e
+
+        if response.status_code != 200:
+            raise RuntimeError(f"API request failed (status {response.status_code})")
+
+        return response.json()
+
     def get_listing(self, url: str) -> ListingInfo:
-        """Fetch and parse a Funda listing."""
+        """Fetch and parse a Funda listing using HTML+API approach."""
         page_source = self.fetch_page(url)
-        return parse_listing(url, page_source)
+
+        global_id = self._extract_global_id(page_source)
+        if not global_id:
+            raise RuntimeError("Could not extract globalId from page")
+
+        api_data = self._fetch_api_data(global_id)
+        return parse_api_response(url, api_data)

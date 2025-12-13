@@ -38,17 +38,6 @@ class BrokerInfo:
 
 
 @dataclass
-class LocalInsights:
-    """Neighborhood statistics and insights."""
-
-    city: str | None = None
-    neighbourhood: str | None = None
-    inhabitants: int | None = None
-    families_with_children: float | None = None
-    average_asking_price_per_m2: float | None = None
-
-
-@dataclass
 class ObjectInsights:
     """Listing engagement statistics."""
 
@@ -88,17 +77,18 @@ class ListingInfo:
 
     # Property details
     object_type: str | None = None
+    construction_type: str | None = None
     status: str | None = None
     energy_label: str | None = None
     living_area: str | None = None
     plot_area: str | None = None
     bedrooms: str | None = None
+    highlight_text: str | None = None  # Broker's "Blikvanger" promo text
 
     # Structured data
     characteristics: dict[str, Any] = field(default_factory=dict)
     coordinates: Coordinates | None = None
     broker: BrokerInfo | None = None
-    local_insights: LocalInsights | None = None
     object_insights: ObjectInsights | None = None
 
     # Media
@@ -148,8 +138,12 @@ class ListingInfo:
         # Property details
         if self.object_type:
             result["object_type"] = self.object_type
+        if self.construction_type:
+            result["construction_type"] = self.construction_type
         if self.status:
             result["status"] = self.status
+        if self.highlight_text:
+            result["highlight_text"] = self.highlight_text
         if self.energy_label:
             result["energy_label"] = self.energy_label
         if self.living_area:
@@ -167,15 +161,6 @@ class ListingInfo:
 
         if self.broker:
             result["broker"] = {"id": self.broker.id, "association": self.broker.association}
-
-        if self.local_insights:
-            result["local_insights"] = {
-                "city": self.local_insights.city,
-                "neighbourhood": self.local_insights.neighbourhood,
-                "inhabitants": self.local_insights.inhabitants,
-                "families_with_children": self.local_insights.families_with_children,
-                "average_asking_price_per_m2": self.local_insights.average_asking_price_per_m2,
-            }
 
         if self.object_insights:
             result["insights"] = {

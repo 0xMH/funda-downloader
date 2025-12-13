@@ -17,7 +17,6 @@ import sys
 from pathlib import Path
 
 from funda import FundaClient, MediaDownloader
-from funda.parser import URLParser
 
 logger = logging.getLogger(__name__)
 
@@ -79,26 +78,23 @@ def main(argv: list[str] | None = None) -> int:
         format="%(message)s",
     )
 
-    listing_id = URLParser.extract_listing_id(args.url)
-    if not listing_id:
-        logger.error("Could not extract listing ID from URL")
-        logger.error("Expected: https://www.funda.nl/detail/koop/city/property-address/12345678/")
-        return 1
-
-    listing_type = URLParser.extract_listing_type(args.url)
-    output_dir = args.output or f"funda_{URLParser.extract_address(args.url) or listing_id}"
-
     logger.info("Funda Media Downloader")
     logger.info("=" * 50)
-    logger.debug("URL: %s", args.url)
-    logger.debug("Listing ID: %s", listing_id)
-    logger.debug("Type: %s", listing_type.value)
-    logger.info("Output: %s", output_dir)
 
     try:
         with FundaClient() as client:
             logger.info("Fetching listing...")
             listing = client.get_listing(args.url)
+
+            # Generate output directory from listing info
+            output_dir = args.output
+            if not output_dir:
+                if listing.name:
+                    safe_name = listing.name.replace(" ", "_").replace("/", "-")
+                    output_dir = f"funda_{safe_name}"
+                else:
+                    output_dir = f"funda_{listing.listing_id}"
+            logger.info("Output: %s", output_dir)
 
             if listing.name:
                 logger.info("Property: %s", listing.name)
