@@ -17,8 +17,6 @@ A Python script to download all media (photos, floor plans, and documents) from 
 ## Requirements
 
 - Python 3.7+
-- Chrome browser installed
-- ChromeDriver (automatically managed by Selenium 4.6+)
 
 ## Installation
 
@@ -43,8 +41,6 @@ python funda_download.py https://www.funda.nl/detail/koop/amsterdam/huis-voorbee
 # Verbose mode - shows detailed progress
 python funda_download.py -v https://www.funda.nl/detail/koop/amsterdam/huis-voorbeeldstraat-123/12345678/
 
-# Debug mode - run browser visibly
-python funda_download.py --no-headless https://www.funda.nl/detail/koop/amsterdam/huis-voorbeeldstraat-123/12345678/
 ```
 
 ### Command Line Options
@@ -54,7 +50,6 @@ python funda_download.py --no-headless https://www.funda.nl/detail/koop/amsterda
 | `url` | Funda listing URL (required) |
 | `output` | Output directory (optional, auto-generated if not specified) |
 | `-v, --verbose` | Show detailed progress and debug information |
-| `--no-headless` | Run browser in visible mode (useful for debugging) |
 | `--retries N` | Number of retry attempts for failed downloads (default: 3) |
 
 ### Example Output
@@ -67,8 +62,7 @@ Listing ID: 12345678
 Type: koop
 Output: funda_voorbeeldstraat_123
 
-Starting browser...
-Loading listing page...
+Fetching listing...
 
 Property: Voorbeeldstraat 123
 Address: Voorbeeldstraat 123, Amsterdam
@@ -120,12 +114,10 @@ The script saves the complete JSON-LD structured data from Funda, which includes
 
 ## How It Works
 
-1. Uses Selenium with headless Chrome to load the Funda listing page
-2. Applies stealth techniques to avoid bot detection
-3. Extracts property information from JSON-LD structured data
-4. Opens the photo gallery and navigates through all images using keyboard simulation
-5. Collects all unique image IDs from the listing's media folder
-6. Downloads images directly from Funda's CDN (`cloud.funda.nl`) at high resolution
+1. Uses curl_cffi with browser impersonation to fetch the listing page
+2. Extracts property information from embedded Nuxt data and JSON-LD structured data
+3. Collects all media IDs from the listing
+4. Downloads images directly from Funda's CDN (`cloud.funda.nl`) at high resolution
 
 ## Supported Property Types
 
@@ -140,7 +132,6 @@ The script saves the complete JSON-LD structured data from Funda, which includes
 ## Limitations
 
 - Only works with Dutch Funda.nl listings
-- Requires Chrome browser to be installed
 - May be affected by Funda's anti-bot measures (CAPTCHA) during high traffic
 - Some listings may have restricted access
 
@@ -148,18 +139,12 @@ The script saves the complete JSON-LD structured data from Funda, which includes
 
 **CAPTCHA page detected:**
 - Wait a few minutes and try again
-- Use `--no-headless` to see what's happening
 - Try from a different IP address
 
 **No images found:**
 - Verify the listing URL is correct and the listing still exists
 - Check if the listing has been removed or sold
 - Try running with `-v` for more details
-
-**ChromeDriver errors:**
-- Make sure Chrome browser is installed
-- Selenium 4.6+ automatically manages ChromeDriver
-- If issues persist, manually install ChromeDriver matching your Chrome version
 
 ## Disclaimer
 

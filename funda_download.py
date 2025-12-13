@@ -10,24 +10,20 @@ Examples:
     python3 funda_download.py https://www.funda.nl/detail/koop/amsterdam/huis-voorbeeldstraat-123/12345678/ ./my_photos
 
 Requirements:
-    pip3 install selenium requests
-    Chrome browser installed
+    pip3 install curl_cffi
 """
 
 import sys
 import os
 import re
-import time
 import json
+import time
 import argparse
-import requests
 
 try:
-    from selenium import webdriver
-    from selenium.webdriver.chrome.options import Options
-    from selenium.common.exceptions import WebDriverException
+    from curl_cffi import requests
 except ImportError:
-    print("Error: selenium is required. Install with: pip3 install selenium")
+    print("Error: curl_cffi is required. Install with: pip3 install curl_cffi")
     sys.exit(1)
 
 
@@ -58,38 +54,10 @@ def extract_listing_type(url):
     return 'unknown'
 
 
-def get_chrome_driver(headless=True):
-    """Create and return a configured Chrome WebDriver."""
-    chrome_options = Options()
-
-    if headless:
-        chrome_options.add_argument('--headless=new')
-
-    chrome_options.add_argument('--no-sandbox')
-    chrome_options.add_argument('--disable-dev-shm-usage')
-    chrome_options.add_argument('--disable-gpu')
-    chrome_options.add_argument('--window-size=1920,1080')
-    chrome_options.add_argument('--disable-blink-features=AutomationControlled')
-    chrome_options.add_experimental_option('excludeSwitches', ['enable-automation'])
-    chrome_options.add_experimental_option('useAutomationExtension', False)
-    chrome_options.add_argument('--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
-
-    try:
-        driver = webdriver.Chrome(options=chrome_options)
-        # Additional stealth settings
-        driver.execute_cdp_cmd('Page.addScriptToEvaluateOnNewDocument', {
-            'source': '''
-                Object.defineProperty(navigator, 'webdriver', {
-                    get: () => undefined
-                })
-            '''
-        })
-        return driver
-    except WebDriverException as e:
-        print(f"Error: Could not start Chrome WebDriver: {e}")
-        print("\nMake sure Chrome browser is installed.")
-        print("ChromeDriver should be automatically managed by Selenium 4.6+")
-        sys.exit(1)
+def create_session():
+    """Create and return a configured curl_cffi session with browser impersonation."""
+    session = requests.Session(impersonate='chrome')
+    return session
 
 
 def parse_nuxt_data(page_source):
@@ -124,24 +92,23 @@ def parse_nuxt_data(page_source):
     return result
 
 
-def get_listing_info(driver, url, verbose=False):
+def get_listing_info(session, url, verbose=False):
     """Get listing information from Nuxt embedded data."""
-    driver.get(url)
-    time.sleep(8)
+    try:
+        response = session.get(url, timeout=30)
+        if response.status_code != 200:
+            print(f"Error: Failed to fetch page (status {response.status_code})")
+            return None, None, None
 
-    page_source = driver.page_source
+        page_source = response.text
+    except requests.RequestException as e:
+        print(f"Error: Failed to fetch page: {e}")
+        return None, None, None
 
     # Check for captcha/block page
     if 'Je bent bijna' in page_source and 'recaptcha' in page_source.lower():
-        if verbose:
-            print("Warning: Captcha page detected. Waiting and retrying...")
-        time.sleep(5)
-        driver.refresh()
-        time.sleep(8)
-        page_source = driver.page_source
-
-        if 'Je bent bijna' in page_source:
-            print("Warning: Still seeing captcha page. Results may be incomplete.")
+        print("Warning: Captcha page detected. Try again later or from a different IP.")
+        return None, None, None
 
     info = {'url': url}
 
@@ -215,20 +182,9 @@ def categorize_file(base_id, content_type, content):
         return 'photo', '.jpg'
 
 
-def download_images(image_ids, output_dir, verbose=False, retries=3):
+def download_images(session, image_ids, output_dir, verbose=False, retries=3):
     """Download all images to the output directory."""
     os.makedirs(output_dir, exist_ok=True)
-
-    session = requests.Session()
-    session.headers.update({
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-        'Accept-Language': 'nl-NL,nl;q=0.9,en-US;q=0.8,en;q=0.7',
-        'Referer': 'https://www.funda.nl/',
-        'Sec-Fetch-Dest': 'image',
-        'Sec-Fetch-Mode': 'no-cors',
-        'Sec-Fetch-Site': 'same-site',
-    })
 
     downloaded = 0
     failed = 0
@@ -316,7 +272,6 @@ Examples:
     parser.add_argument('url', help='Funda listing URL')
     parser.add_argument('output', nargs='?', help='Output directory (default: auto-generated from address)')
     parser.add_argument('-v', '--verbose', action='store_true', help='Verbose output')
-    parser.add_argument('--no-headless', action='store_true', help='Run browser in visible mode (for debugging)')
     parser.add_argument('--retries', type=int, default=3, help='Number of retries for failed downloads (default: 3)')
 
     args = parser.parse_args()
@@ -349,16 +304,18 @@ Examples:
     print(f"Output: {output_dir}")
     print()
 
-    # Initialize browser
-    print("Starting browser...")
-    driver = get_chrome_driver(headless=not args.no_headless)
+    # Initialize session
+    print("Fetching listing...")
+    session = create_session()
 
     try:
         # Get listing info
-        print("Loading listing page...")
-        info, page_source, nuxt_data = get_listing_info(driver, args.url, verbose=args.verbose)
+        info, page_source, nuxt_data = get_listing_info(session, args.url, verbose=args.verbose)
 
-        if info and 'json_ld' in info:
+        if info is None:
+            sys.exit(1)
+
+        if 'json_ld' in info:
             ld = info['json_ld']
             print(f"\nProperty: {ld.get('name', 'Unknown')}")
             address = ld.get('address', {})
@@ -386,6 +343,7 @@ Examples:
 
         # Download images
         downloaded, failed, stats = download_images(
+            session,
             image_ids,
             output_dir,
             verbose=args.verbose,
@@ -411,8 +369,6 @@ Examples:
     except KeyboardInterrupt:
         print("\n\nDownload interrupted by user.")
         sys.exit(130)
-    finally:
-        driver.quit()
 
 
 if __name__ == '__main__':
