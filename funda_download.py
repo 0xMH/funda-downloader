@@ -25,10 +25,6 @@ import requests
 try:
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options
-    from selenium.webdriver.chrome.service import Service
-    from selenium.webdriver.common.by import By
-    from selenium.webdriver.common.keys import Keys
-    from selenium.webdriver.common.action_chains import ActionChains
     from selenium.common.exceptions import WebDriverException
 except ImportError:
     print("Error: selenium is required. Install with: pip3 install selenium")
@@ -96,8 +92,40 @@ def get_chrome_driver(headless=True):
         sys.exit(1)
 
 
+def parse_nuxt_data(page_source):
+    """Extract listing data from Nuxt's embedded JSON data."""
+    nuxt_match = re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>([^<]+)</script>', page_source, re.DOTALL)
+    if not nuxt_match:
+        return None
+
+    try:
+        data = json.loads(nuxt_match.group(1))
+    except json.JSONDecodeError:
+        return None
+
+    result = {
+        'media_ids': [],
+        'description': None,
+        'price': None,
+    }
+
+    # Extract all data from the flat array
+    for item in data:
+        # Media IDs (format: 222/117/001)
+        if isinstance(item, str) and re.match(r'^\d{3}/\d{3}/\d{3}$', item):
+            result['media_ids'].append(item)
+        # Description (long text)
+        elif isinstance(item, str) and len(item) > 1000 and result['description'] is None:
+            result['description'] = item
+        # Price (7-digit number in typical Dutch house price range)
+        elif isinstance(item, int) and 50000 < item < 50000000 and result['price'] is None:
+            result['price'] = item
+
+    return result
+
+
 def get_listing_info(driver, url, verbose=False):
-    """Get listing information from JSON-LD structured data and page content."""
+    """Get listing information from Nuxt embedded data."""
     driver.get(url)
     time.sleep(8)
 
@@ -112,13 +140,15 @@ def get_listing_info(driver, url, verbose=False):
         time.sleep(8)
         page_source = driver.page_source
 
-        # If still blocked, inform user
         if 'Je bent bijna' in page_source:
             print("Warning: Still seeing captcha page. Results may be incomplete.")
 
     info = {'url': url}
 
-    # Extract JSON-LD data (contains all structured property data from Funda)
+    # Extract data from Nuxt embedded JSON
+    nuxt_data = parse_nuxt_data(page_source)
+
+    # Extract JSON-LD data (contains structured property data)
     json_ld_match = re.search(r'<script type="application/ld\+json"[^>]*>([^<]+)</script>', page_source)
     if json_ld_match:
         try:
@@ -127,24 +157,11 @@ def get_listing_info(driver, url, verbose=False):
         except json.JSONDecodeError:
             pass
 
-    # Extract full description using CSS selector
-    full_description = None
-    try:
-        section = driver.find_element(By.CSS_SELECTOR, 'section.mt-6:nth-child(2)')
-        desc_text = section.text
-        # Remove the "Omschrijving" heading and "Lees de volledige omschrijving" button text
-        desc_text = re.sub(r'^Omschrijving\s*', '', desc_text)
-        desc_text = re.sub(r'\s*Lees de volledige omschrijving\s*$', '', desc_text)
-        desc_text = desc_text.strip()
-        if len(desc_text) > 100:
-            full_description = desc_text
-    except Exception:
-        pass
+    # Get description from Nuxt data
+    if nuxt_data and nuxt_data['description']:
+        info['full_description'] = nuxt_data['description']
 
-    if full_description:
-        info['full_description'] = full_description
-
-    return info, page_source
+    return info, page_source, nuxt_data
 
 
 def save_listing_info(info, output_dir):
@@ -163,86 +180,25 @@ def save_listing_info(info, output_dir):
     return filepath
 
 
-def collect_image_ids(driver, page_source, verbose=False):
-    """Collect all image IDs by navigating through the gallery."""
-    all_ids = set()
+def collect_image_ids(nuxt_data, verbose=False):
+    """Collect all image IDs from Nuxt embedded data."""
+    if not nuxt_data or not nuxt_data['media_ids']:
+        return [], None
 
-    # Get initial IDs from page source
-    for match in re.findall(r'valentina_media/(\d+/\d+/\d+)', page_source):
-        all_ids.add(match)
+    media_ids = nuxt_data['media_ids']
 
-    initial_count = len(all_ids)
     if verbose:
-        print(f"  Found {initial_count} images in initial page load")
+        print(f"  Found {len(media_ids)} media files in page data")
 
-    # Try to open and navigate through gallery
-    try:
-        # Click on image to open gallery - try multiple selectors
-        selectors = [
-            '[data-testid="media-viewer-open-button"]',
-            '[data-testid="media-viewer-button"]',
-            'button[class*="media"]',
-            '[class*="MediaViewer"]',
-            'img[src*="cloud.funda.nl"]'
-        ]
-
-        clicked = False
-        for selector in selectors:
-            clickable = driver.find_elements(By.CSS_SELECTOR, selector)
-            if clickable:
-                try:
-                    clickable[0].click()
-                    clicked = True
-                    time.sleep(3)
-                    break
-                except Exception:
-                    continue
-
-        if clicked:
-            # Navigate through gallery with arrow keys
-            seen_count = 0
-            stable_rounds = 0
-
-            for iteration in range(150):  # Max iterations for large galleries
-                current_source = driver.page_source
-                for match in re.findall(r'valentina_media/(\d+/\d+/\d+)', current_source):
-                    all_ids.add(match)
-
-                if len(all_ids) == seen_count:
-                    stable_rounds += 1
-                    if stable_rounds > 8:  # More patience for slow-loading galleries
-                        break
-                else:
-                    stable_rounds = 0
-                    seen_count = len(all_ids)
-                    if verbose and iteration % 10 == 0:
-                        print(f"  Scanning... found {len(all_ids)} images so far")
-
-                ActionChains(driver).send_keys(Keys.ARROW_RIGHT).perform()
-                time.sleep(0.25)
-
-    except Exception as e:
-        if verbose:
-            print(f"Note: Gallery navigation ended: {e}")
-
-    # Determine the main image folder AFTER collecting all images (most common prefix)
+    # Determine the main folder (most common prefix)
     folder_counts = {}
-    for img_id in all_ids:
+    for img_id in media_ids:
         folder = '/'.join(img_id.split('/')[:2])
         folder_counts[folder] = folder_counts.get(folder, 0) + 1
 
     main_folder = max(folder_counts, key=folder_counts.get) if folder_counts else None
 
-    # Filter to only include images from the main listing folder
-    if main_folder:
-        listing_ids = [img for img in all_ids if img.startswith(main_folder)]
-        other_ids = [img for img in all_ids if not img.startswith(main_folder)]
-        if verbose and other_ids:
-            print(f"  Filtered out {len(other_ids)} images from other listings")
-    else:
-        listing_ids = list(all_ids)
-
-    return listing_ids, main_folder
+    return media_ids, main_folder
 
 
 def categorize_file(base_id, content_type, content):
@@ -400,7 +356,7 @@ Examples:
     try:
         # Get listing info
         print("Loading listing page...")
-        info, page_source = get_listing_info(driver, args.url, verbose=args.verbose)
+        info, page_source, nuxt_data = get_listing_info(driver, args.url, verbose=args.verbose)
 
         if info and 'json_ld' in info:
             ld = info['json_ld']
@@ -414,9 +370,9 @@ Examples:
                 except (ValueError, TypeError):
                     print(f"Price: €{price}")
 
-        # Collect all image IDs
-        print("\nScanning gallery for images...")
-        image_ids, main_folder = collect_image_ids(driver, page_source, verbose=args.verbose)
+        # Collect all image IDs from Nuxt data
+        print("\nExtracting media files...")
+        image_ids, main_folder = collect_image_ids(nuxt_data, verbose=args.verbose)
 
         if not image_ids:
             print("\nError: No images found.")
