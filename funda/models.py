@@ -77,7 +77,22 @@ class ListingInfo:
     street_address: str | None = None
     locality: str | None = None
     price: int | None = None
+    price_formatted: str | None = None
     full_description: str | None = None
+
+    # Address details
+    postcode: str | None = None
+    house_number: str | None = None
+    province: str | None = None
+    neighbourhood: str | None = None
+
+    # Property details
+    object_type: str | None = None
+    status: str | None = None
+    energy_label: str | None = None
+    living_area: str | None = None
+    plot_area: str | None = None
+    bedrooms: str | None = None
 
     # Structured data
     characteristics: dict[str, Any] = field(default_factory=dict)
@@ -117,6 +132,32 @@ class ListingInfo:
             result["locality"] = self.locality
         if self.price:
             result["price"] = self.price
+        if self.price_formatted:
+            result["price_formatted"] = self.price_formatted
+
+        # Address details
+        if self.postcode:
+            result["postcode"] = self.postcode
+        if self.house_number:
+            result["house_number"] = self.house_number
+        if self.province:
+            result["province"] = self.province
+        if self.neighbourhood:
+            result["neighbourhood"] = self.neighbourhood
+
+        # Property details
+        if self.object_type:
+            result["object_type"] = self.object_type
+        if self.status:
+            result["status"] = self.status
+        if self.energy_label:
+            result["energy_label"] = self.energy_label
+        if self.living_area:
+            result["living_area"] = self.living_area
+        if self.plot_area:
+            result["plot_area"] = self.plot_area
+        if self.bedrooms:
+            result["bedrooms"] = self.bedrooms
 
         if self.characteristics:
             result["kenmerken"] = self.characteristics

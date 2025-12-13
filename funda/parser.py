@@ -15,10 +15,45 @@ from funda.models import (
 )
 
 
+class NuxtResolver:
+    """Resolves index references in Nuxt.js embedded data arrays."""
+
+    def __init__(self, data: list[Any]):
+        self.data = data
+        self.cache: dict[int, Any] = {}
+
+    def resolve(self, val: Any) -> Any:
+        """Recursively resolve index references to actual values."""
+        # Skip Vue internal markers
+        if isinstance(val, list) and len(val) >= 1 and val[0] in ('ShallowReactive', 'Reactive', 'Set'):
+            return self.resolve(val[1]) if len(val) > 1 else None
+
+        # Resolve integer indices
+        if isinstance(val, int):
+            if val < 0:  # -1 means null/not present
+                return None
+            if 0 <= val < len(self.data):
+                if val in self.cache:
+                    return self.cache[val]
+                self.cache[val] = None  # Mark as visiting to handle cycles
+                result = self.resolve(self.data[val])
+                self.cache[val] = result
+                return result
+
+        # Resolve dicts
+        if isinstance(val, dict):
+            return {k: self.resolve(v) for k, v in val.items()}
+
+        # Resolve lists
+        if isinstance(val, list):
+            return [self.resolve(item) for item in val]
+
+        return val
+
+
 class NuxtDataParser:
     """Parser for Nuxt.js embedded data in Funda pages."""
 
-    MEDIA_ID_PATTERN = re.compile(r"^\d{3}/\d{3}/\d{3}$")
     NUXT_DATA_PATTERN = re.compile(
         r'<script[^>]*id="__NUXT_DATA__"[^>]*>([^<]+)</script>', re.DOTALL
     )
@@ -29,313 +64,228 @@ class NuxtDataParser:
     def __init__(self, page_source: str):
         self.page_source = page_source
         self._nuxt_data: list[Any] | None = None
+        self._listing_data: dict[str, Any] | None = None
+        self._local_insights: dict[str, Any] | None = None
         self._json_ld: dict[str, Any] | None = None
 
     @property
     def nuxt_data(self) -> list[Any] | None:
-        """Lazily parse and return Nuxt data array."""
+        """Raw Nuxt data array."""
         if self._nuxt_data is None:
-            self._nuxt_data = self._parse_nuxt_data()
+            match = self.NUXT_DATA_PATTERN.search(self.page_source)
+            if match:
+                try:
+                    self._nuxt_data = json.loads(match.group(1))
+                except json.JSONDecodeError:
+                    pass
         return self._nuxt_data
 
     @property
+    def listing_data(self) -> dict[str, Any] | None:
+        """Resolved cachedListingData_nl object with all listing info."""
+        if self._listing_data is None and self.nuxt_data:
+            resolver = NuxtResolver(self.nuxt_data)
+            for item in self.nuxt_data:
+                if isinstance(item, dict) and 'cachedListingData_nl' in item:
+                    self._listing_data = resolver.resolve(item['cachedListingData_nl'])
+                    # Also grab local insights while we're here
+                    for key in item:
+                        if key.startswith('localInsights-'):
+                            self._local_insights = resolver.resolve(item[key])
+                    break
+        return self._listing_data
+
+    @property
     def json_ld(self) -> dict[str, Any] | None:
-        """Lazily parse and return JSON-LD structured data."""
+        """JSON-LD structured data."""
         if self._json_ld is None:
-            self._json_ld = self._parse_json_ld()
+            match = self.JSON_LD_PATTERN.search(self.page_source)
+            if match:
+                try:
+                    self._json_ld = json.loads(match.group(1))
+                except json.JSONDecodeError:
+                    pass
         return self._json_ld
 
-    def _parse_nuxt_data(self) -> list[Any] | None:
-        """Extract and parse Nuxt data from page source."""
-        match = self.NUXT_DATA_PATTERN.search(self.page_source)
-        if not match:
-            return None
+    def _get(self, *keys: str, default: Any = None) -> Any:
+        """Safely get nested value from listing_data."""
+        data = self.listing_data
+        for key in keys:
+            if not isinstance(data, dict):
+                return default
+            data = data.get(key)
+            if data is None:
+                return default
+        return data
 
-        try:
-            return json.loads(match.group(1))
-        except json.JSONDecodeError:
-            return None
+    # Simple property accessors - no more complex extraction logic
+    def extract_global_id(self) -> int | None:
+        return self._get('globalId')
 
-    def _parse_json_ld(self) -> dict[str, Any] | None:
-        """Extract and parse JSON-LD data from page source."""
-        match = self.JSON_LD_PATTERN.search(self.page_source)
-        if not match:
-            return None
+    def extract_description(self) -> str | None:
+        return self._get('description', 'content')
 
-        try:
-            return json.loads(match.group(1))
-        except json.JSONDecodeError:
-            return None
+    def extract_price(self) -> int | None:
+        return self._get('price', 'numericPrice')
 
-    def _resolve_index(self, idx: Any) -> Any:
-        """Resolve an index reference in Nuxt data array."""
-        if self.nuxt_data and isinstance(idx, int) and 0 <= idx < len(self.nuxt_data):
-            return self.nuxt_data[idx]
-        return idx
+    def extract_coordinates(self) -> Coordinates | None:
+        coords = self._get('coordinates')
+        if coords and 'lat' in coords and 'lng' in coords:
+            lat, lng = coords['lat'], coords['lng']
+            if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+                return Coordinates(lat=float(lat), lng=float(lng))
+        return None
 
     def extract_media_ids(self) -> list[str]:
-        """Extract all media IDs from Nuxt data."""
-        if not self.nuxt_data:
-            return []
-
+        """Get photo and floor plan IDs (excludes 360 photos)."""
         media_ids = []
-        photos_360_ids = set()
 
-        # First pass: collect 360 photo IDs
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "legacyPhotos360" in item:
-                photos_360_idx = item.get("legacyPhotos360")
-                if photos_360_idx and photos_360_idx > 0:
-                    photos_360 = self._resolve_index(photos_360_idx)
-                    if isinstance(photos_360, dict) and "items" in photos_360:
-                        items = self._resolve_index(photos_360.get("items"))
-                        if items and isinstance(items, list):
-                            for idx in items:
-                                photo_item = self._resolve_index(idx)
-                                if isinstance(photo_item, dict):
-                                    photo_id = self._resolve_index(photo_item.get("id"))
-                                    if photo_id:
-                                        photos_360_ids.add(photo_id)
+        # Regular photos
+        photos = self._get('media', 'photos', 'items') or []
+        for photo in photos:
+            if isinstance(photo, dict) and 'id' in photo:
+                media_ids.append(photo['id'])
 
-        # Second pass: collect media IDs excluding 360 photos
-        for item in self.nuxt_data:
-            if isinstance(item, str) and self.MEDIA_ID_PATTERN.match(item):
-                if item not in photos_360_ids:
-                    media_ids.append(item)
+        # Floor plans
+        floorplans = self._get('media', 'legacyFloorPlan', 'items') or []
+        for fp in floorplans:
+            if isinstance(fp, dict) and 'id' in fp:
+                media_ids.append(fp['id'])
 
         return media_ids
 
-    def extract_global_id(self) -> int | None:
-        """Extract the listing global ID."""
-        if not self.nuxt_data:
-            return None
+    def extract_photos_360(self) -> list[Photo360]:
+        """Get 360 photo info (stored separately, not downloadable as images)."""
+        photos = []
+        items = self._get('media', 'legacyPhotos360', 'items') or []
+        for item in items:
+            if isinstance(item, dict) and 'id' in item:
+                photos.append(Photo360(
+                    name=item.get('displayName'),
+                    id=item['id']
+                ))
+        return photos
 
-        # Look for structured listing object: {'globalId': 7828049, 'objectType': 'House', ...}
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "globalId" in item and "objectType" in item:
-                global_id = self._resolve_index(item.get("globalId"))
-                if isinstance(global_id, int):
-                    return global_id
-        return None
+    def extract_video_urls(self) -> list[str]:
+        base_url = self._get('media', 'videos', 'mediaBaseUrl') or ''
+        items = self._get('media', 'videos', 'items') or []
+        urls = []
+        for item in items:
+            if isinstance(item, dict) and 'id' in item:
+                video_id = item['id']
+                # Convert HLS URL to watchable URL
+                watch_url = base_url.replace('{id}/manifest/video.m3u8', f'{video_id}/watch')
+                urls.append(watch_url)
+        return urls
 
-    def extract_description(self) -> str | None:
-        """Extract the full property description."""
-        if not self.nuxt_data:
-            return None
+    def extract_brochure_url(self) -> str | None:
+        return self._get('media', 'brochureUrl')
 
-        # Look for structured description object: {'title': 'Omschrijving', 'content': '...'}
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "title" in item and "content" in item:
-                title = self._resolve_index(item.get("title"))
-                if title == "Omschrijving":
-                    return self._resolve_index(item.get("content"))
-        return None
+    def extract_virtual_tour_url(self) -> str | None:
+        return self._get('media', 'virtualTour')
 
-    def extract_price(self) -> int | None:
-        """Extract the property price."""
-        if not self.nuxt_data:
-            return None
+    def extract_google_maps_url(self) -> str | None:
+        return self._get('googleMapsObjectUrl')
 
-        # Look for structured price object: {'numericPrice': 1085000, 'sellingPrice': '...', ...}
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "numericPrice" in item and "sellingPrice" in item:
-                price = self._resolve_index(item.get("numericPrice"))
-                if isinstance(price, int) and price > 0:
-                    return price
-        return None
+    def extract_publication_date(self) -> str | None:
+        return self._get('publicationDate')
+
+    def extract_open_house_dates(self) -> list[str]:
+        dates = self._get('promo', 'openHouseDates')
+        if dates and isinstance(dates, list):
+            return dates
+        nvm_dates = self._get('promo', 'nvmOpenHouseDates')
+        if nvm_dates and isinstance(nvm_dates, list):
+            return nvm_dates
+        return []
 
     def extract_characteristics(self) -> dict[str, Any]:
-        """Extract property characteristics (kenmerken)."""
+        """Extract kenmerken from features array."""
         kenmerken: dict[str, Any] = {}
+        features = self._get('features') or []
 
         if not self.nuxt_data:
             return kenmerken
 
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "Label" in item and "Value" in item:
-                label = self._resolve_index(item.get("Label"))
-                value = self._resolve_index(item.get("Value"))
+        resolver = NuxtResolver(self.nuxt_data)
 
-                if isinstance(label, str) and value is not None:
-                    kenmerken[label] = value
-
+        for feature in features:
+            if not isinstance(feature, dict):
+                continue
+            items = feature.get('KenmerkenList', [])
+            for item_ref in items:
+                item = resolver.resolve(item_ref)
+                if isinstance(item, dict) and 'Label' in item and 'Value' in item:
+                    label = item['Label']
+                    value = item['Value']
+                    if isinstance(label, str) and value is not None:
+                        kenmerken[label] = value
         return kenmerken
 
-    def extract_coordinates(self) -> Coordinates | None:
-        """Extract property coordinates."""
-        if not self.nuxt_data:
-            return None
-
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "lat" in item and "lng" in item and len(item) == 2:
-                lat = self._resolve_index(item.get("lat"))
-                lng = self._resolve_index(item.get("lng"))
-                if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
-                    return Coordinates(lat=float(lat), lng=float(lng))
-        return None
-
     def extract_broker_info(self) -> BrokerInfo | None:
-        """Extract broker information."""
-        if not self.nuxt_data:
-            return None
-
-        for item in self.nuxt_data:
-            if (
-                isinstance(item, dict)
-                and "broker_id" in item
-                and "broker_association" in item
-                and "global_id" not in item
-            ):
-                return BrokerInfo(
-                    id=self._resolve_index(item.get("broker_id")),
-                    association=self._resolve_index(item.get("broker_association")),
-                )
+        tracking = self._get('tracking')
+        if tracking and 'broker_id' in tracking:
+            return BrokerInfo(
+                id=tracking.get('broker_id'),
+                association=tracking.get('broker_association')
+            )
         return None
 
     def extract_local_insights(self) -> LocalInsights | None:
-        """Extract neighborhood insights."""
-        if not self.nuxt_data:
-            return None
-
-        for item in self.nuxt_data:
-            if (
-                isinstance(item, dict)
-                and "inhabitants" in item
-                and "averageAskingPricePerM2" in item
-            ):
-                return LocalInsights(
-                    city=self._resolve_index(item.get("city")),
-                    neighbourhood=self._resolve_index(item.get("neighbourhood")),
-                    inhabitants=self._resolve_index(item.get("inhabitants")),
-                    families_with_children=self._resolve_index(item.get("familiesWithChildren")),
-                    average_asking_price_per_m2=self._resolve_index(
-                        item.get("averageAskingPricePerM2")
-                    ),
-                )
+        if self._local_insights:
+            return LocalInsights(
+                city=self._local_insights.get('city'),
+                neighbourhood=self._local_insights.get('neighbourhood'),
+                inhabitants=self._local_insights.get('inhabitants'),
+                families_with_children=self._local_insights.get('familiesWithChildren'),
+                average_asking_price_per_m2=self._local_insights.get('averageAskingPricePerM2'),
+            )
         return None
 
     def extract_object_insights(self) -> ObjectInsights | None:
-        """Extract listing engagement insights."""
-        if not self.nuxt_data:
-            return None
-
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "views" in item and "saves" in item and len(item) == 2:
-                return ObjectInsights(
-                    views=self._resolve_index(item.get("views")),
-                    saves=self._resolve_index(item.get("saves")),
-                )
+        insights = self._get('objectInsights')
+        if insights:
+            return ObjectInsights(
+                views=insights.get('views'),
+                saves=insights.get('saves')
+            )
         return None
 
-    def extract_video_urls(self) -> list[str]:
-        """Extract video URLs."""
-        if not self.nuxt_data:
-            return []
+    # Address details
+    def extract_postcode(self) -> str | None:
+        return self._get('address', 'postcode')
 
-        video_urls = []
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "brochureUrl" in item and "virtualTour" in item:
-                videos_idx = item.get("videos")
-                if videos_idx and videos_idx > 0:
-                    videos = self._resolve_index(videos_idx)
-                    if isinstance(videos, dict) and "mediaBaseUrl" in videos:
-                        base_url = self._resolve_index(videos.get("mediaBaseUrl"))
-                        items = self._resolve_index(videos.get("items"))
-                        if items and isinstance(items, list):
-                            for idx in items:
-                                video_item = self._resolve_index(idx)
-                                if isinstance(video_item, dict):
-                                    video_id = self._resolve_index(video_item.get("id"))
-                                    if video_id and isinstance(base_url, str):
-                                        watch_url = base_url.replace(
-                                            "{id}/manifest/video.m3u8", f"{video_id}/watch"
-                                        )
-                                        video_urls.append(watch_url)
-        return video_urls
+    def extract_house_number(self) -> str | None:
+        return self._get('address', 'houseNumber')
 
-    def extract_photos_360(self) -> list[Photo360]:
-        """Extract 360-degree photo information."""
-        if not self.nuxt_data:
-            return []
+    def extract_province(self) -> str | None:
+        return self._get('address', 'province')
 
-        photos = []
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "brochureUrl" in item and "virtualTour" in item:
-                photos360_idx = item.get("legacyPhotos360")
-                if photos360_idx and photos360_idx > 0:
-                    photos360 = self._resolve_index(photos360_idx)
-                    if isinstance(photos360, dict) and "items" in photos360:
-                        items = self._resolve_index(photos360.get("items"))
-                        if items and isinstance(items, list):
-                            for idx in items:
-                                photo_item = self._resolve_index(idx)
-                                if isinstance(photo_item, dict):
-                                    name = self._resolve_index(photo_item.get("displayName"))
-                                    photo_id = self._resolve_index(photo_item.get("id"))
-                                    if photo_id:
-                                        photos.append(Photo360(name=name, id=photo_id))
-        return photos
+    def extract_neighbourhood(self) -> str | None:
+        return self._get('address', 'neighborhood', 'name')
 
-    def extract_brochure_url(self) -> str | None:
-        """Extract brochure PDF URL."""
-        if not self.nuxt_data:
-            return None
+    # Property details
+    def extract_object_type(self) -> str | None:
+        return self._get('objectType')
 
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "brochureUrl" in item:
-                brochure_idx = item.get("brochureUrl")
-                if brochure_idx and brochure_idx > 0:
-                    return self._resolve_index(brochure_idx)
-        return None
+    def extract_status(self) -> str | None:
+        return self._get('tracking', 'listing_status')
 
-    def extract_virtual_tour_url(self) -> str | None:
-        """Extract virtual tour URL."""
-        if not self.nuxt_data:
-            return None
+    def extract_price_formatted(self) -> str | None:
+        return self._get('price', 'sellingPrice') or self._get('price', 'rentalPrice')
 
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "virtualTour" in item:
-                tour_idx = item.get("virtualTour")
-                if tour_idx and tour_idx > 0:
-                    return self._resolve_index(tour_idx)
-        return None
+    # Fast view features (quick summary)
+    def extract_energy_label(self) -> str | None:
+        return self._get('featuresFastView', 'energyLabel')
 
-    def extract_google_maps_url(self) -> str | None:
-        """Extract Google Maps URL."""
-        if not self.nuxt_data:
-            return None
+    def extract_living_area(self) -> str | None:
+        return self._get('featuresFastView', 'livingArea')
 
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "googleMapsObjectUrl" in item:
-                return self._resolve_index(item.get("googleMapsObjectUrl"))
-        return None
+    def extract_plot_area(self) -> str | None:
+        return self._get('featuresFastView', 'plotArea')
 
-    def extract_publication_date(self) -> str | None:
-        """Extract publication date."""
-        if not self.nuxt_data:
-            return None
-
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "publicationDate" in item:
-                pub_date = self._resolve_index(item.get("publicationDate"))
-                if pub_date and pub_date != -1:
-                    return pub_date
-        return None
-
-    def extract_open_house_dates(self) -> list[str]:
-        """Extract open house dates."""
-        if not self.nuxt_data:
-            return []
-
-        for item in self.nuxt_data:
-            if isinstance(item, dict) and "openHouseDates" in item:
-                dates = self._resolve_index(item.get("openHouseDates"))
-                nvm_dates = self._resolve_index(item.get("nvmOpenHouseDates"))
-                if dates and isinstance(dates, list):
-                    return dates
-                if nvm_dates and isinstance(nvm_dates, list):
-                    return nvm_dates
-        return []
+    def extract_bedrooms(self) -> str | None:
+        return self._get('featuresFastView', 'numberOfBedrooms')
 
 
 class URLParser:
@@ -348,37 +298,36 @@ class URLParser:
 
     @classmethod
     def extract_listing_id(cls, url: str) -> str | None:
-        """Extract the listing ID from a Funda URL."""
         match = cls.LISTING_ID_PATTERN.search(url)
         return match.group(1) if match else None
 
     @classmethod
     def extract_address(cls, url: str) -> str | None:
-        """Extract address from Funda URL for folder naming."""
         match = cls.ADDRESS_PATTERN.search(url)
         return match.group(1).replace("-", "_") if match else None
 
     @classmethod
     def extract_listing_type(cls, url: str) -> ListingType:
-        """Extract listing type (koop/huur) from URL."""
         if "/koop/" in url:
             return ListingType.KOOP
         elif "/huur/" in url:
             return ListingType.HUUR
         return ListingType.UNKNOWN
 
+
 def parse_listing(url: str, page_source: str) -> ListingInfo:
     """Parse a Funda listing page and return structured listing information."""
-    listing_type = URLParser.extract_listing_type(url)
     parser = NuxtDataParser(page_source)
 
-    # Get listing ID from URL or fall back to globalId from page data
+    # Get listing ID from URL or page data
     listing_id = URLParser.extract_listing_id(url)
     if not listing_id:
         global_id = parser.extract_global_id()
         listing_id = str(global_id) if global_id else "unknown"
 
-    # Extract basic info from JSON-LD
+    listing_type = URLParser.extract_listing_type(url)
+
+    # Get basic info from JSON-LD
     name = None
     street_address = None
     locality = None
@@ -389,14 +338,12 @@ def parse_listing(url: str, page_source: str) -> ListingInfo:
         address = parser.json_ld.get("address", {})
         street_address = address.get("streetAddress")
         locality = address.get("addressLocality")
-        offers = parser.json_ld.get("offers", {})
         try:
-            json_ld_price = int(offers.get("price", 0)) or None
+            json_ld_price = int(parser.json_ld.get("offers", {}).get("price", 0)) or None
         except (ValueError, TypeError):
             pass
 
-    # Build the listing info
-    listing = ListingInfo(
+    return ListingInfo(
         url=url,
         listing_id=listing_id,
         listing_type=listing_type,
@@ -404,7 +351,21 @@ def parse_listing(url: str, page_source: str) -> ListingInfo:
         street_address=street_address,
         locality=locality,
         price=json_ld_price or parser.extract_price(),
+        price_formatted=parser.extract_price_formatted(),
         full_description=parser.extract_description(),
+        # Address details
+        postcode=parser.extract_postcode(),
+        house_number=parser.extract_house_number(),
+        province=parser.extract_province(),
+        neighbourhood=parser.extract_neighbourhood(),
+        # Property details
+        object_type=parser.extract_object_type(),
+        status=parser.extract_status(),
+        energy_label=parser.extract_energy_label(),
+        living_area=parser.extract_living_area(),
+        plot_area=parser.extract_plot_area(),
+        bedrooms=parser.extract_bedrooms(),
+        # Structured data
         characteristics=parser.extract_characteristics(),
         coordinates=parser.extract_coordinates(),
         broker=parser.extract_broker_info(),
@@ -420,5 +381,3 @@ def parse_listing(url: str, page_source: str) -> ListingInfo:
         open_house_dates=parser.extract_open_house_dates(),
         json_ld=parser.json_ld,
     )
-
-    return listing
