@@ -92,39 +92,152 @@ def parse_nuxt_data(page_source):
     # Extract kenmerken (property characteristics)
     result['kenmerken'] = extract_kenmerken(data)
 
+    # Extract extra info (price, local insights, videos, etc.)
+    result['extra'] = extract_extra_info(data)
+
+    # Remove 360 photo IDs from media_ids (they can't be downloaded as regular images)
+    photos360_ids = set()
+    if result['extra'].get('photos360'):
+        for p in result['extra']['photos360']:
+            photos360_ids.add(p['id'])
+    result['media_ids'] = [mid for mid in result['media_ids'] if mid not in photos360_ids]
+
     return result
+
+
+def resolve_index(data, idx):
+    """Resolve an index reference in Nuxt data array."""
+    if isinstance(idx, int) and 0 <= idx < len(data):
+        return data[idx]
+    return idx
 
 
 def extract_kenmerken(data):
     """Extract property characteristics from Nuxt data array."""
     kenmerken = {}
 
-    # Find section titles and their data
-    section_titles = ['Overdracht', 'Bouw', 'Oppervlakten en inhoud', 'Indeling',
-                      'Energie', 'Buitenruimte', 'Garage', 'Parkeren', 'Berging',
-                      'Schuur/tuinhuis', 'Kadastrale gegevens', 'VvE checklist']
-
     for i, item in enumerate(data):
         # Look for kenmerken items with Label and Value
         if isinstance(item, dict) and 'Label' in item and 'Value' in item:
-            label_idx = item.get('Label')
-            value_idx = item.get('Value')
-
-            # Resolve label and value from indices
-            if isinstance(label_idx, int) and label_idx < len(data):
-                label = data[label_idx]
-            else:
-                label = label_idx
-
-            if isinstance(value_idx, int) and value_idx < len(data):
-                value = data[value_idx]
-            else:
-                value = value_idx
+            label = resolve_index(data, item.get('Label'))
+            value = resolve_index(data, item.get('Value'))
 
             if isinstance(label, str) and value is not None:
                 kenmerken[label] = value
 
     return kenmerken
+
+
+def extract_extra_info(data):
+    """Extract additional listing info: price, local insights, videos, 360 photos, etc."""
+    extra = {}
+
+    for i, item in enumerate(data):
+        if not isinstance(item, dict):
+            continue
+
+        # Price info (numericPrice)
+        if 'numericPrice' in item and 'sellingPrice' in item:
+            extra['numericPrice'] = resolve_index(data, item.get('numericPrice'))
+
+        # Coordinates
+        if 'lat' in item and 'lng' in item and len(item) == 2:
+            extra['coordinates'] = {
+                'lat': resolve_index(data, item.get('lat')),
+                'lng': resolve_index(data, item.get('lng')),
+            }
+
+        # Google Maps URL and publication date
+        if 'googleMapsObjectUrl' in item and 'publicationDate' in item:
+            extra['googleMapsUrl'] = resolve_index(data, item.get('googleMapsObjectUrl'))
+            pub_date = resolve_index(data, item.get('publicationDate'))
+            if pub_date and pub_date != -1:
+                extra['publicationDate'] = pub_date
+
+        # Object insights (views and saves)
+        if 'views' in item and 'saves' in item and len(item) == 2:
+            extra['insights'] = {
+                'views': resolve_index(data, item.get('views')),
+                'saves': resolve_index(data, item.get('saves')),
+            }
+
+        # Broker info
+        if 'broker_id' in item and 'broker_association' in item and 'global_id' not in item:
+            extra['broker'] = {
+                'id': resolve_index(data, item.get('broker_id')),
+                'association': resolve_index(data, item.get('broker_association')),
+            }
+
+        # Local insights (neighborhood stats)
+        if 'inhabitants' in item and 'averageAskingPricePerM2' in item:
+            extra['localInsights'] = {
+                'city': resolve_index(data, item.get('city')),
+                'neighbourhood': resolve_index(data, item.get('neighbourhood')),
+                'inhabitants': resolve_index(data, item.get('inhabitants')),
+                'familiesWithChildren': resolve_index(data, item.get('familiesWithChildren')),
+                'averageAskingPricePerM2': resolve_index(data, item.get('averageAskingPricePerM2')),
+            }
+
+        # Open house dates
+        if 'openHouseDates' in item and 'nvmOpenHouseDates' in item:
+            dates = resolve_index(data, item.get('openHouseDates'))
+            nvm_dates = resolve_index(data, item.get('nvmOpenHouseDates'))
+            if dates or nvm_dates:
+                extra['openHouseDates'] = dates if dates else nvm_dates
+
+        # Media URLs (videos, 360 photos, brochure, virtual tour)
+        if 'brochureUrl' in item and 'virtualTour' in item:
+            brochure_idx = item.get('brochureUrl')
+            if brochure_idx and brochure_idx > 0:
+                extra['brochureUrl'] = resolve_index(data, brochure_idx)
+
+            tour_idx = item.get('virtualTour')
+            if tour_idx and tour_idx > 0:
+                extra['virtualTourUrl'] = resolve_index(data, tour_idx)
+
+            # Extract video URLs
+            videos_idx = item.get('videos')
+            if videos_idx and videos_idx > 0:
+                videos = resolve_index(data, videos_idx)
+                if isinstance(videos, dict) and 'mediaBaseUrl' in videos:
+                    base_url = resolve_index(data, videos.get('mediaBaseUrl'))
+                    items = resolve_index(data, videos.get('items'))
+                    if items and isinstance(items, list):
+                        video_urls = []
+                        for idx in items:
+                            video_item = resolve_index(data, idx)
+                            if isinstance(video_item, dict):
+                                video_id = resolve_index(data, video_item.get('id'))
+                                if video_id and isinstance(base_url, str):
+                                    # Use /watch URL format for browser playback
+                                    watch_url = base_url.replace('{id}/manifest/video.m3u8', f'{video_id}/watch')
+                                    video_urls.append(watch_url)
+                        if video_urls:
+                            extra['videoUrls'] = video_urls
+
+            # Extract 360 photo info
+            photos360_idx = item.get('legacyPhotos360')
+            if photos360_idx and photos360_idx > 0:
+                photos360 = resolve_index(data, photos360_idx)
+                if isinstance(photos360, dict) and 'items' in photos360:
+                    base_url = resolve_index(data, photos360.get('mediaBaseUrl'))
+                    items = resolve_index(data, photos360.get('items'))
+                    if items and isinstance(items, list):
+                        photo360_list = []
+                        for idx in items:
+                            photo_item = resolve_index(data, idx)
+                            if isinstance(photo_item, dict):
+                                name = resolve_index(data, photo_item.get('displayName'))
+                                photo_id = resolve_index(data, photo_item.get('id'))
+                                if photo_id:
+                                    photo360_list.append({
+                                        'name': name,
+                                        'id': photo_id,
+                                    })
+                        if photo360_list:
+                            extra['photos360'] = photo360_list
+
+    return extra
 
 
 def get_listing_info(session, url, verbose=False):
@@ -159,12 +272,14 @@ def get_listing_info(session, url, verbose=False):
         except json.JSONDecodeError:
             pass
 
-    # Get description and kenmerken from Nuxt data
+    # Get description, kenmerken, and extra info from Nuxt data
     if nuxt_data:
-        if nuxt_data['description']:
+        if nuxt_data.get('description'):
             info['full_description'] = nuxt_data['description']
-        if nuxt_data['kenmerken']:
+        if nuxt_data.get('kenmerken'):
             info['kenmerken'] = nuxt_data['kenmerken']
+        if nuxt_data.get('extra'):
+            info.update(nuxt_data['extra'])
 
     return info, page_source, nuxt_data
 
