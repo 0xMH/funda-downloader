@@ -134,6 +134,7 @@ The script saves the complete JSON-LD structured data from Funda, which includes
 - Only works with Dutch Funda.nl listings
 - May be affected by Funda's anti-bot measures (CAPTCHA) during high traffic
 - Some listings may have restricted access
+- 360° photos cannot be downloaded (they use a tiled format) - these will show as failed downloads, which is expected
 
 ## Troubleshooting
 

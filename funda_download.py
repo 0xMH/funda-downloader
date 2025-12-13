@@ -17,7 +17,6 @@ import sys
 import os
 import re
 import json
-import time
 import argparse
 
 try:
@@ -75,6 +74,7 @@ def parse_nuxt_data(page_source):
         'media_ids': [],
         'description': None,
         'price': None,
+        'kenmerken': {},
     }
 
     # Extract all data from the flat array
@@ -89,7 +89,42 @@ def parse_nuxt_data(page_source):
         elif isinstance(item, int) and 50000 < item < 50000000 and result['price'] is None:
             result['price'] = item
 
+    # Extract kenmerken (property characteristics)
+    result['kenmerken'] = extract_kenmerken(data)
+
     return result
+
+
+def extract_kenmerken(data):
+    """Extract property characteristics from Nuxt data array."""
+    kenmerken = {}
+
+    # Find section titles and their data
+    section_titles = ['Overdracht', 'Bouw', 'Oppervlakten en inhoud', 'Indeling',
+                      'Energie', 'Buitenruimte', 'Garage', 'Parkeren', 'Berging',
+                      'Schuur/tuinhuis', 'Kadastrale gegevens', 'VvE checklist']
+
+    for i, item in enumerate(data):
+        # Look for kenmerken items with Label and Value
+        if isinstance(item, dict) and 'Label' in item and 'Value' in item:
+            label_idx = item.get('Label')
+            value_idx = item.get('Value')
+
+            # Resolve label and value from indices
+            if isinstance(label_idx, int) and label_idx < len(data):
+                label = data[label_idx]
+            else:
+                label = label_idx
+
+            if isinstance(value_idx, int) and value_idx < len(data):
+                value = data[value_idx]
+            else:
+                value = value_idx
+
+            if isinstance(label, str) and value is not None:
+                kenmerken[label] = value
+
+    return kenmerken
 
 
 def get_listing_info(session, url, verbose=False):
@@ -124,9 +159,12 @@ def get_listing_info(session, url, verbose=False):
         except json.JSONDecodeError:
             pass
 
-    # Get description from Nuxt data
-    if nuxt_data and nuxt_data['description']:
-        info['full_description'] = nuxt_data['description']
+    # Get description and kenmerken from Nuxt data
+    if nuxt_data:
+        if nuxt_data['description']:
+            info['full_description'] = nuxt_data['description']
+        if nuxt_data['kenmerken']:
+            info['kenmerken'] = nuxt_data['kenmerken']
 
     return info, page_source, nuxt_data
 
@@ -246,7 +284,6 @@ def download_images(session, image_ids, output_dir, verbose=False, retries=3):
             if not success and attempt < retries - 1:
                 if verbose:
                     print(f"  Retry {attempt + 1} for {base_id}")
-                time.sleep(1)
 
         if not success:
             if verbose and last_error:
