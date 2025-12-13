@@ -147,22 +147,6 @@ The script saves the complete structured data from Funda, which includes all ava
 }
 ```
 
-## Project Structure
-
-```
-funda-downloader/
-├── funda_download.py  # CLI script
-├── funda/             # Library package
-│   ├── __init__.py    # Package exports
-│   ├── client.py      # HTTP client for fetching pages
-│   ├── downloader.py  # Media download functionality
-│   ├── exceptions.py  # Custom exceptions
-│   ├── models.py      # Data models (ListingInfo, etc.)
-│   ├── parser.py      # HTML/JSON parsing
-│   └── py.typed       # PEP 561 marker for type hints
-└── pyproject.toml     # Package configuration
-```
-
 ## How It Works
 
 1. Uses curl_cffi with browser impersonation to fetch the listing page
