@@ -5,9 +5,10 @@ A Python script to download all media (photos, floor plans, and documents) from 
 ## Features
 
 - Downloads all property photos in high resolution (2160px width)
+- Downloads floor plans (PDF) and energy labels (PNG)
+- Saves complete listing data to JSON (all structured data from Funda)
 - Supports both **koop** (buy) and **huur** (rent) listings
 - Handles various property types (huis, appartement, villa, penthouse, studio, etc.)
-- Downloads floor plans (PDF) and energy labels (PNG)
 - Auto-generates output folder based on property address
 - Retry logic for failed downloads
 - Verbose mode for debugging
@@ -83,7 +84,39 @@ Downloading 25 files...
 
 ==================================================
 Complete! Downloaded 25 files to: funda_voorbeeldstraat_123
+Listing info saved to: listing_info.json
 ```
+
+### Listing Info (listing_info.json)
+
+The script saves the complete JSON-LD structured data from Funda, which includes all available property details:
+
+```json
+{
+  "url": "https://www.funda.nl/detail/koop/amsterdam/huis-voorbeeldstraat-123/12345678/",
+  "json_ld": {
+    "@context": "https://schema.org",
+    "@type": "Residence",
+    "name": "Voorbeeldstraat 123",
+    "description": "Short summary...",
+    "address": {
+      "@type": "PostalAddress",
+      "streetAddress": "Voorbeeldstraat 123",
+      "postalCode": "1234 AB",
+      "addressLocality": "Amsterdam"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": 450000,
+      "priceCurrency": "EUR"
+    }
+  },
+  "full_description": "The complete property description written by the real estate agent..."
+}
+```
+
+- `json_ld`: All structured data from Funda (schema.org format)
+- `full_description`: The complete property description from the listing page
 
 ## How It Works
 

@@ -97,7 +97,7 @@ def get_chrome_driver(headless=True):
 
 
 def get_listing_info(driver, url, verbose=False):
-    """Get listing information from JSON-LD structured data."""
+    """Get listing information from JSON-LD structured data and page content."""
     driver.get(url)
     time.sleep(8)
 
@@ -116,27 +116,51 @@ def get_listing_info(driver, url, verbose=False):
         if 'Je bent bijna' in page_source:
             print("Warning: Still seeing captcha page. Results may be incomplete.")
 
-    # Extract JSON-LD data
-    json_ld_match = re.search(r'<script type="application/ld\+json"[^>]*>([^<]+)</script>', page_source)
-    info = {}
+    info = {'url': url}
 
+    # Extract JSON-LD data (contains all structured property data from Funda)
+    json_ld_match = re.search(r'<script type="application/ld\+json"[^>]*>([^<]+)</script>', page_source)
     if json_ld_match:
         try:
-            data = json.loads(json_ld_match.group(1))
-            info['name'] = data.get('name', 'Unknown')
-            info['price'] = data.get('offers', {}).get('price', 'Unknown')
-            info['address'] = data.get('address', {}).get('streetAddress', 'Unknown')
-            info['city'] = data.get('address', {}).get('addressLocality', 'Unknown')
-            info['description'] = data.get('description', '')
+            json_ld_data = json.loads(json_ld_match.group(1))
+            info['json_ld'] = json_ld_data
         except json.JSONDecodeError:
             pass
 
-    # Try to get photo count from page
-    photo_count_match = re.search(r'"numberOfPhotos"\s*:\s*(\d+)', page_source)
-    if photo_count_match:
-        info['photo_count'] = int(photo_count_match.group(1))
+    # Extract full description using CSS selector
+    full_description = None
+    try:
+        section = driver.find_element(By.CSS_SELECTOR, 'section.mt-6:nth-child(2)')
+        desc_text = section.text
+        # Remove the "Omschrijving" heading and "Lees de volledige omschrijving" button text
+        desc_text = re.sub(r'^Omschrijving\s*', '', desc_text)
+        desc_text = re.sub(r'\s*Lees de volledige omschrijving\s*$', '', desc_text)
+        desc_text = desc_text.strip()
+        if len(desc_text) > 100:
+            full_description = desc_text
+    except Exception:
+        pass
+
+    if full_description:
+        info['full_description'] = full_description
 
     return info, page_source
+
+
+def save_listing_info(info, output_dir):
+    """Save listing information to JSON and description to text file."""
+    # Save full description to separate text file
+    if 'full_description' in info:
+        desc_filepath = os.path.join(output_dir, 'description.txt')
+        with open(desc_filepath, 'w', encoding='utf-8') as f:
+            f.write(info['full_description'])
+
+    # Save JSON (without full_description since it's in separate file)
+    json_info = {k: v for k, v in info.items() if k != 'full_description'}
+    filepath = os.path.join(output_dir, 'listing_info.json')
+    with open(filepath, 'w', encoding='utf-8') as f:
+        json.dump(json_info, f, indent=2, ensure_ascii=False)
+    return filepath
 
 
 def collect_image_ids(driver, page_source, verbose=False):
@@ -150,14 +174,6 @@ def collect_image_ids(driver, page_source, verbose=False):
     initial_count = len(all_ids)
     if verbose:
         print(f"  Found {initial_count} images in initial page load")
-
-    # Determine the main image folder (most common prefix)
-    folder_counts = {}
-    for img_id in all_ids:
-        folder = '/'.join(img_id.split('/')[:2])
-        folder_counts[folder] = folder_counts.get(folder, 0) + 1
-
-    main_folder = max(folder_counts, key=folder_counts.get) if folder_counts else None
 
     # Try to open and navigate through gallery
     try:
@@ -208,6 +224,14 @@ def collect_image_ids(driver, page_source, verbose=False):
     except Exception as e:
         if verbose:
             print(f"Note: Gallery navigation ended: {e}")
+
+    # Determine the main image folder AFTER collecting all images (most common prefix)
+    folder_counts = {}
+    for img_id in all_ids:
+        folder = '/'.join(img_id.split('/')[:2])
+        folder_counts[folder] = folder_counts.get(folder, 0) + 1
+
+    main_folder = max(folder_counts, key=folder_counts.get) if folder_counts else None
 
     # Filter to only include images from the main listing folder
     if main_folder:
@@ -378,18 +402,17 @@ Examples:
         print("Loading listing page...")
         info, page_source = get_listing_info(driver, args.url, verbose=args.verbose)
 
-        if info:
-            print(f"\nProperty: {info.get('name', 'Unknown')}")
-            print(f"Address: {info.get('address', 'Unknown')}, {info.get('city', 'Unknown')}")
-            price = info.get('price', 'Unknown')
+        if info and 'json_ld' in info:
+            ld = info['json_ld']
+            print(f"\nProperty: {ld.get('name', 'Unknown')}")
+            address = ld.get('address', {})
+            print(f"Address: {address.get('streetAddress', 'Unknown')}, {address.get('addressLocality', 'Unknown')}")
+            price = ld.get('offers', {}).get('price', 'Unknown')
             if price != 'Unknown':
                 try:
                     print(f"Price: €{int(price):,}")
                 except (ValueError, TypeError):
                     print(f"Price: €{price}")
-
-            if 'photo_count' in info and args.verbose:
-                print(f"Expected photos: {info['photo_count']}")
 
         # Collect all image IDs
         print("\nScanning gallery for images...")
@@ -413,10 +436,14 @@ Examples:
             retries=args.retries
         )
 
+        # Save listing info
+        info_file = save_listing_info(info, output_dir)
+
         # Summary
         print()
         print("=" * 50)
         print(f"Complete! Downloaded {downloaded} files to: {output_dir}")
+        print(f"Listing info saved to: {os.path.basename(info_file)}")
 
         if args.verbose and any(stats.values()):
             print(f"  Photos: {stats['photo']}, Floor plans: {stats['floorplan']}, Documents: {stats['document']}")
