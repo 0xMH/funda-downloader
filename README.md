@@ -45,7 +45,7 @@ python funda_download.py https://www.funda.nl/detail/koop/amsterdam/huis-voorbee
 # Specify custom output directory
 python funda_download.py https://www.funda.nl/detail/koop/amsterdam/huis-voorbeeldstraat-123/12345678/ ./my_photos
 
-# Verbose mode - shows detailed progress
+# Verbose mode - shows extra debug info (URL, listing ID, type, stats breakdown)
 python funda_download.py -v https://www.funda.nl/detail/koop/amsterdam/huis-voorbeeldstraat-123/12345678/
 ```
 
@@ -82,7 +82,7 @@ with FundaClient() as client:
 |--------|-------------|
 | `url` | Funda listing URL (required) |
 | `output` | Output directory (optional, auto-generated if not specified) |
-| `-v, --verbose` | Show detailed progress and debug information |
+| `-v, --verbose` | Show debug info (URL, listing ID, type, stats breakdown) |
 | `--retries N` | Number of retry attempts for failed downloads (default: 3) |
 
 ### Example Output
@@ -90,27 +90,19 @@ with FundaClient() as client:
 ```
 Funda Media Downloader
 ==================================================
-URL: https://www.funda.nl/detail/koop/amsterdam/huis-voorbeeldstraat-123/12345678/
-Listing ID: 12345678
-Type: koop
 Output: funda_voorbeeldstraat_123
-
 Fetching listing...
-
 Property: Voorbeeldstraat 123
 Address: Voorbeeldstraat 123, Amsterdam
 Price: €450,000
-
-Found 25 files in folder 123/456
-
-Downloading 25 files...
+Found 25 files, downloading...
   [1/25] 001_123_456_001.jpg (512.3 KB)
   [2/25] 002_123_456_002.jpg (623.1 KB)
   ...
-
+  Saved description.txt
+  Saved listing_info.json
 ==================================================
 Complete! Downloaded 25 files to: funda_voorbeeldstraat_123
-Listing info saved to: listing_info.json
 ```
 
 ### Listing Info (listing_info.json)
