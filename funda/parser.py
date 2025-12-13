@@ -105,14 +105,30 @@ class NuxtDataParser:
 
         return media_ids
 
+    def extract_global_id(self) -> int | None:
+        """Extract the listing global ID."""
+        if not self.nuxt_data:
+            return None
+
+        # Look for structured listing object: {'globalId': 7828049, 'objectType': 'House', ...}
+        for item in self.nuxt_data:
+            if isinstance(item, dict) and "globalId" in item and "objectType" in item:
+                global_id = self._resolve_index(item.get("globalId"))
+                if isinstance(global_id, int):
+                    return global_id
+        return None
+
     def extract_description(self) -> str | None:
         """Extract the full property description."""
         if not self.nuxt_data:
             return None
 
+        # Look for structured description object: {'title': 'Omschrijving', 'content': '...'}
         for item in self.nuxt_data:
-            if isinstance(item, str) and len(item) > 1000:
-                return item
+            if isinstance(item, dict) and "title" in item and "content" in item:
+                title = self._resolve_index(item.get("title"))
+                if title == "Omschrijving":
+                    return self._resolve_index(item.get("content"))
         return None
 
     def extract_price(self) -> int | None:
@@ -120,9 +136,12 @@ class NuxtDataParser:
         if not self.nuxt_data:
             return None
 
+        # Look for structured price object: {'numericPrice': 1085000, 'sellingPrice': '...', ...}
         for item in self.nuxt_data:
-            if isinstance(item, int) and 50000 < item < 50000000:
-                return item
+            if isinstance(item, dict) and "numericPrice" in item and "sellingPrice" in item:
+                price = self._resolve_index(item.get("numericPrice"))
+                if isinstance(price, int) and price > 0:
+                    return price
         return None
 
     def extract_characteristics(self) -> dict[str, Any]:
@@ -350,12 +369,14 @@ class URLParser:
 
 def parse_listing(url: str, page_source: str) -> ListingInfo:
     """Parse a Funda listing page and return structured listing information."""
-    listing_id = URLParser.extract_listing_id(url)
-    if not listing_id:
-        listing_id = "unknown"
-
     listing_type = URLParser.extract_listing_type(url)
     parser = NuxtDataParser(page_source)
+
+    # Get listing ID from URL or fall back to globalId from page data
+    listing_id = URLParser.extract_listing_id(url)
+    if not listing_id:
+        global_id = parser.extract_global_id()
+        listing_id = str(global_id) if global_id else "unknown"
 
     # Extract basic info from JSON-LD
     name = None
